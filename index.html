@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="theme-color" content="#0a0f1e">
+  <link rel="manifest" href="manifest.json">
+  <title>ژورنال معاملاتی فارکس | حرفه‌ای</title>
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script>tailwind.config={theme:{extend:{fontFamily:{vazir:['Vazirmatn','sans-serif']}}}}</script>
+  <style>
+    *{font-family:'Vazirmatn',sans-serif;margin:0;padding:0;box-sizing:border-box}
+    body{background:#0a0f1e;color:#e2e8f0;min-height:100vh}
+    .glass{background:rgba(30,41,59,0.7);backdrop-filter:blur(20px);border:1px solid rgba(148,163,184,0.1);box-shadow:0 8px 32px rgba(0,0,0,0.3)}
+    .cal-day{aspect-ratio:1;transition:all 0.2s;cursor:pointer;border-radius:12px;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:700}
+    .cal-day:hover{transform:translateY(-2px);box-shadow:0 8px 25px rgba(0,0,0,0.4)}
+    .profit-day{background:linear-gradient(135deg,#065f46,#059669);border:1px solid #34d399}
+    .loss-day{background:linear-gradient(135deg,#991b1b,#dc2626);border:1px solid #f87171}
+    .neutral-day{background:rgba(51,65,85,0.6);border:1px solid rgba(100,116,139,0.3)}
+    .badge{position:absolute;bottom:3px;right:3px;font-size:9px;background:rgba(0,0,0,0.6);padding:0 4px;border-radius:6px}
+    @keyframes slideUp{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
+    .slide-up{animation:slideUp 0.3s ease}
+    input,select,textarea{outline:none}
+    input:focus,select:focus,textarea:focus{border-color:#60a5fa!important;box-shadow:0 0 0 3px rgba(96,165,250,0.2)}
+    .synced{color:#34d399;font-size:12px}
+    .offline{color:#f87171;font-size:12px}
+  </style>
+</head>
+<body>
+<div id="app">
+<header class="glass sticky top-0 z-50 px-4 py-3 flex items-center justify-between">
+  <div class="flex items-center gap-3"><span class="text-3xl">📊</span><div><h1 class="text-xl font-black bg-gradient-to-l from-cyan-400 to-blue-500 bg-clip-text text-transparent">ژورنال فارکس</h1><div id="syncStatus" class="text-xs offline">📡 در حال اتصال...</div></div></div>
+  <div class="flex gap-2"><button onclick="navigateTo('settings')" class="p-2.5 glass rounded-xl text-lg">⚙️</button><button onclick="importMT5()" class="p-2.5 glass rounded-xl text-lg">📥</button><button onclick="exportAll()" class="p-2.5 glass rounded-xl text-lg">💾</button></div>
+</header>
+<nav class="flex gap-2 px-4 py-3 overflow-x-auto">
+  <button onclick="navigateTo('dashboard')" class="nav-btn px-4 py-2.5 rounded-xl font-bold bg-gradient-to-r from-blue-600 to-cyan-600 shadow-lg" data-tab="dashboard">📈 داشبورد</button>
+  <button onclick="navigateTo('calendar')" class="nav-btn px-4 py-2.5 rounded-xl font-bold glass" data-tab="calendar">📅 تقویم</button>
+  <button onclick="navigateTo('trades')" class="nav-btn px-4 py-2.5 rounded-xl font-bold glass" data-tab="trades">📋 معاملات</button>
+  <button onclick="navigateTo('add')" class="nav-btn px-4 py-2.5 rounded-xl font-bold bg-emerald-600 shadow-lg" data-tab="add">➕ ثبت</button>
+</nav>
+<main id="content" class="p-4 pb-20"></main>
+</div>
+
+<script>
+const SUPABASE_URL = 'https://crkfpsnfspwrpgzodpqg.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_deObMB4k_e6YoPTfm87BCg_Q-EeiILa';
+const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+let state = { trades: [], settings: { initialCapital: 0, weeklyTarget: 0, monthlyTarget: 0 }, currentTab: 'dashboard', calYear: 1404, calMonth: 1 };
+
+try { const s = JSON.parse(localStorage.getItem('fx_settings')); if (s) state.settings = s; } catch(e) {}
+
+async function startSync() {
+  try {
+    const { data, error } = await supabase.from('trades').select('*').order('closeDate', { ascending: false });
+    if (!error && data) { state.trades = data; document.getElementById('syncStatus').innerHTML = '<span class="synced">✅ همگام</span>'; }
+    else { document.getElementById('syncStatus').innerHTML = '<span class="offline">📱 آفلاین</span>'; }
+  } catch(e) { document.getElementById('syncStatus').innerHTML = '<span class="offline">📱 آفلاین</span>'; }
+  supabase.channel('trades-changes').on('postgres_changes', { event: '*', schema: 'public', table: 'trades' }, (payload) => {
+    if (payload.eventType === 'INSERT') state.trades.unshift(payload.new);
+    else if (payload.eventType === 'DELETE') state.trades = state.trades.filter(t => t.id !== payload.old.id);
+    renderTab(state.currentTab);
+  }).subscribe();
+}
+
+async function saveTradeToCloud(trade) {
+  try { await supabase.from('trades').upsert(trade); document.getElementById('syncStatus').innerHTML = '<span class="synced">✅ ذخیره شد</span>'; }
+  catch(e) { document.getElementById('syncStatus').innerHTML = '<span class="offline">📱 ذخیره محلی</span>'; }
+}
+
+async function deleteTradeFromCloud(id) { try { await supabase.from('trades').delete().eq('id', id); } catch(e) {} }
+
+function g2j(gy,gm,gd){
+  const gdm=[0,31,59,90,120,151,181,212,243,273,304,334];
+  let gy2=(gm>2)?gy+1:gy;
+  let days=355666+365*gy+Math.floor((gy2+3)/4)-Math.floor((gy2+99)/100)+Math.floor((gy2+399)/400)+gd+gdm[gm-1];
+  let jy=-1595,jm,jd;
+  while(days>0){let jy2=jy+1;if((jy2%4===0&&jy2%100!==0)||(jy2%400===0)){if(days>366)days-=366;else break}else{if(days>365)days-=365;else break}jy++}
+  jy++;if(days===0){jy--;jm=12;jd=((jy%4===0&&jy%100!==0)||(jy%400===0))?30:29}else{let dim=[31,31,31,31,31,31,30,30,30,30,30,29];if((jy%4===0&&jy%100!==0)||(jy%400===0))dim[11]=30;for(jm=0;jm<12;jm++){if(days<=dim[jm])break;days-=dim[jm]}jm++;jd=days}
+  return{jy,jm,jd};
+}
+function j2g(jy,jm,jd){
+  let gy=jy+621;if(jm<=7)gy--;
+  let gdm=[31,28,31,30,31,30,31,31,30,31,30,31];
+  let days=0;for(let y=1;y<gy;y++)days+=((y%4===0&&y%100!==0)||(y%400===0))?366:365;
+  let gm2=(jm<=7)?jm+6:jm-6;for(let m=1;m<gm2;m++){days+=gdm[m-1];if(m===2&&((gy%4===0&&gy%100!==0)||(gy%400===0)))days++}
+  days+=jd-1;
+  let d=new Date(gy,0,1);d.setDate(d.getDate()+days);return d;
+}
+const pm=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
+function getMonthDays(jy,jm){let dim=[31,31,31,31,31,31,30,30,30,30,30,29];if((jy%4===0&&jy%100!==0)||(jy%400===0))dim[11]=30;return dim[jm-1];}
+function getFirstDayOfMonth(jy,jm){return j2g(jy,jm,1).getDay();}
+
+function navigateTo(tab){
+  state.currentTab=tab;
+  document.querySelectorAll('.nav-btn').forEach(b=>{b.classList.remove('bg-gradient-to-r','from-blue-600','to-cyan-600','bg-emerald-600','shadow-lg');b.classList.add('glass')});
+  const btn=document.querySelector(`[data-tab="${tab}"]`);
+  if(btn){btn.classList.remove('glass');if(tab==='add')btn.classList.add('bg-emerald-600','shadow-lg');else btn.classList.add('bg-gradient-to-r','from-blue-600','to-cyan-600','shadow-lg');}
+  renderTab(tab);
+}
+
+function renderTab(tab){
+  const c=document.getElementById('content');
+  if(tab==='dashboard') renderDashboard(c);
+  else if(tab==='calendar') renderCalendar(c);
+  else if(tab==='trades') renderTrades(c);
+  else if(tab==='add') renderAdd(c);
+  else if(tab==='settings') renderSettings(c);
+}
+
+function renderDashboard(c){
+  let total=state.trades.length, wins=state.trades.filter(t=>t.profit>0).length;
+  let totalProfit=state.trades.reduce((s,t)=>s+t.profit,0);
+  let winRate=total?((wins/total)*100).toFixed(1):0;
+  let balance=state.settings.initialCapital+totalProfit;
+  c.innerHTML=`<div class="slide-up space-y-4"><h2 class="text-2xl font-black">📊 عملکرد کلی</h2>
+    <div class="grid grid-cols-2 gap-3">
+      <div class="glass p-4 rounded-2xl"><small class="text-slate-400">موجودی</small><br><span class="text-2xl font-black">${balance.toFixed(0)} $</span></div>
+      <div class="glass p-4 rounded-2xl"><small class="text-slate-400">سود/ضرر</small><br><span class="text-2xl font-black ${totalProfit>=0?'text-green-400':'text-red-400'}">${totalProfit>=0?'+':''}${totalProfit.toFixed(0)} $</span></div>
+      <div class="glass p-4 rounded-2xl"><small class="text-slate-400">نرخ برد</small><br><span class="text-2xl font-black text-green-400">${winRate}%</span></div>
+      <div class="glass p-4 rounded-2xl"><small class="text-slate-400">معاملات</small><br><span class="text-2xl font-black">${total}</span></div>
+    </div>
+    ${total>0?`<div class="glass p-4 rounded-2xl"><canvas id="balanceChart" height="200"></canvas></div>`:'<div class="glass p-8 rounded-2xl text-center text-slate-500"><p>هنوز معامله‌ای ثبت نشده</p></div>'}</div>`;
+  if(total>0) setTimeout(()=>{
+    let sorted=[...state.trades].sort((a,b)=>new Date(a.closeDate)-new Date(b.closeDate));
+    let bal=state.settings.initialCapital;
+    let data=sorted.map(t=>bal+=t.profit);
+    new Chart(document.getElementById('balanceChart'),{type:'line',data:{labels:sorted.map(t=>t.closeDate),datasets:[{label:'موجودی',data,borderColor:'#38bdf8',backgroundColor:'rgba(56,189,248,0.1)',fill:true,tension:0.4}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#94a3b8'}},y:{ticks:{color:'#94a3b8'}}}}});
+  },100);
+}
+
+function renderCalendar(c){
+  let daysInMonth=getMonthDays(state.calYear,state.calMonth);
+  let firstDay=getFirstDayOfMonth(state.calYear,state.calMonth);
+  let dailyProfit={};
+  state.trades.forEach(t=>{dailyProfit[t.closeDate]=(dailyProfit[t.closeDate]||0)+t.profit});
+  let gridHTML='';
+  for(let i=0;i<firstDay;i++) gridHTML+='<div></div>';
+  for(let d=1;d<=daysInMonth;d++){
+    let g=j2g(state.calYear,state.calMonth,d);
+    let ds=g.toISOString().slice(0,10);
+    let profit=dailyProfit[ds]||0;
+    let cls=profit>0?'profit-day':profit<0?'loss-day':'neutral-day';
+    gridHTML+=`<div class="cal-day ${cls}" onclick="showDayDetail('${ds}')"><span style="font-size:1.1rem">${d}</span>${profit!==0?`<span class="badge ${profit>0?'text-green-300':'text-red-300'}">${profit>0?'+':''}${profit.toFixed(0)}$</span>`:''}</div>`;
+  }
+  c.innerHTML=`<div class="slide-up space-y-4">
+    <div class="flex items-center justify-between glass p-3 rounded-2xl"><button onclick="calNav(-1)" class="p-2 glass rounded-xl">⬅️</button><h2 class="text-xl font-black">${pm[state.calMonth-1]} ${state.calYear}</h2><button onclick="calNav(1)" class="p-2 glass rounded-xl">➡️</button></div>
+    <div class="glass p-4 rounded-2xl"><div class="grid grid-cols-7 gap-1 text-center text-sm mb-2"><div>ش</div><div>ی</div><div>د</div><div>س</div><div>چ</div><div>پ</div><div>ج</div></div><div class="grid grid-cols-7 gap-1.5">${gridHTML}</div></div>
+    <div id="dayDetail" class="hidden glass p-4 rounded-2xl slide-up"></div></div>`;
+}
+
+function calNav(delta){state.calMonth+=delta;if(state.calMonth>12){state.calMonth=1;state.calYear++}if(state.calMonth<1){state.calMonth=12;state.calYear--}renderTab('calendar');}
+
+function showDayDetail(ds){
+  let trades=state.trades.filter(t=>t.closeDate===ds);
+  let profit=trades.reduce((s,t)=>s+t.profit,0);
+  let p=g2j(new Date(ds).getFullYear(),new Date(ds).getMonth()+1,new Date(ds).getDate());
+  document.getElementById('dayDetail').innerHTML=`<div class="flex justify-between mb-3"><h3 class="font-bold">📅 ${p.jd} ${pm[p.jm-1]} ${p.jy}</h3><button onclick="this.parentElement.parentElement.classList.add('hidden')" class="text-slate-400 text-xl">✕</button></div><div class="grid grid-cols-3 gap-3 mb-3"><div class="glass p-3 rounded-xl text-center"><small class="text-slate-400">سود/ضرر</small><br><span class="font-bold ${profit>=0?'text-green-400':'text-red-400'}">${profit.toFixed(2)}$</span></div><div class="glass p-3 rounded-xl text-center"><small class="text-slate-400">معاملات</small><br><span class="font-bold">${trades.length}</span></div><div class="glass p-3 rounded-xl text-center"><small class="text-slate-400">برد/باخت</small><br><span class="font-bold">${trades.filter(t=>t.profit>0).length}/${trades.filter(t=>t.profit<0).length}</span></div></div>${trades.length?trades.map(t=>`<div class="glass p-3 rounded-xl mb-2 flex justify-between"><span>${t.pair} ${t.type==='buy'?'خرید':'فروش'}</span><span class="${t.profit>0?'text-green-400':'text-red-400'} font-bold">${t.profit.toFixed(2)}$</span></div>`).join(''):'<p class="text-center text-slate-500">بدون معامله</p>'}`;
+  document.getElementById('dayDetail').classList.remove('hidden');
+}
+
+function renderTrades(c){
+  let search=document.getElementById('tradeSearch')?.value?.toLowerCase()||'';
+  let filtered=[...state.trades].filter(t=>!search||t.pair.toLowerCase().includes(search));
+  c.innerHTML=`<div class="slide-up space-y-4"><div class="glass p-3 rounded-2xl"><input type="text" id="tradeSearch" oninput="renderTab('trades')" placeholder="🔍 جستجو..." class="w-full bg-slate-700/50 border border-slate-600 rounded-xl p-3 text-white"></div><div class="space-y-2">${filtered.map(t=>`<div class="glass p-4 rounded-2xl"><div class="flex justify-between mb-2"><span class="font-bold">${t.pair}</span><span class="font-black ${t.profit>0?'text-green-400':'text-red-400'}">${t.profit>0?'+':''}${t.profit.toFixed(2)}$</span></div><div class="flex gap-3 text-sm text-slate-400"><span>${t.type==='buy'?'🟢 خرید':'🔴 فروش'}</span><span>${t.lotSize} لات</span><span>${t.closeDate}</span></div><button onclick="deleteTrade('${t.id}')" class="mt-2 text-xs text-red-400">🗑️ حذف</button></div>`).join('')}</div></div>`;
+}
+
+function deleteTrade(id){if(confirm('حذف شود؟')){state.trades=state.trades.filter(t=>t.id!==id);deleteTradeFromCloud(id);renderTab('trades');}}
+
+function renderAdd(c){
+  c.innerHTML=`<div class="slide-up glass p-5 rounded-2xl space-y-4"><h2 class="text-xl font-black">➕ ثبت معامله جدید</h2><form onsubmit="saveTrade(event)" class="space-y-3"><div class="grid grid-cols-2 gap-3"><div><label class="text-sm text-slate-400">جفت‌ارز</label><input id="pair" required class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white" placeholder="EUR/USD"></div><div><label class="text-sm text-slate-400">نوع</label><select id="type" class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"><option value="buy">خرید</option><option value="sell">فروش</option></select></div><div><label class="text-sm text-slate-400">حجم (لات)</label><input type="number" id="lotSize" step="0.01" value="1.0" class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><div><label class="text-sm text-slate-400">قیمت ورود</label><input type="number" id="entryPrice" step="any" required class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><div><label class="text-sm text-slate-400">قیمت خروج</label><input type="number" id="exitPrice" step="any" required class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><div><label class="text-sm text-slate-400">تاریخ</label><input type="date" id="closeDate" required class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><div><label class="text-sm text-slate-400">کمیسیون ($)</label><input type="number" id="commission" step="0.01" value="0" class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><div><label class="text-sm text-slate-400">سواپ ($)</label><input type="number" id="swap" step="0.01" value="0" class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div></div><div><label class="text-sm text-slate-400">یادداشت</label><input id="note" class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><button type="submit" class="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 font-bold text-lg">💾 ذخیره معامله</button></form></div>`;
+  document.getElementById('closeDate').value=new Date().toISOString().slice(0,10);
+}
+
+function saveTrade(e){
+  e.preventDefault();
+  let pair=document.getElementById('pair').value.trim();
+  let type=document.getElementById('type').value;
+  let lotSize=parseFloat(document.getElementById('lotSize').value);
+  let entry=parseFloat(document.getElementById('entryPrice').value);
+  let exit=parseFloat(document.getElementById('exitPrice').value);
+  let commission=parseFloat(document.getElementById('commission').value)||0;
+  let swap=parseFloat(document.getElementById('swap').value)||0;
+  let closeDate=document.getElementById('closeDate').value;
+  if(!pair||isNaN(entry)||isNaN(exit)||!closeDate){alert('فیلدهای ضروری را پر کنید');return;}
+  let pipSize=(pair.toUpperCase().includes('JPY')||pair.toUpperCase().includes('XAU'))?0.01:0.0001;
+  let pips=type==='buy'?(exit-entry)/pipSize:(entry-exit)/pipSize;
+  pips=Math.round(pips*10)/10;
+  let trade={id:String(Date.now()),pair,type,lotSize,pipValuePerLot:10,entryPrice:entry,exitPrice:exit,commission,swap,openDate:closeDate,closeDate,strategy:'',emotion:'',note:document.getElementById('note').value,pips,profit:Math.round((pips*lotSize*10-commission-swap)*100)/100};
+  state.trades.unshift(trade);
+  saveTradeToCloud(trade);
+  alert('✅ ثبت شد');
+  navigateTo('dashboard');
+}
+
+function renderSettings(c){
+  c.innerHTML=`<div class="slide-up glass p-5 rounded-2xl space-y-4"><h2 class="text-xl font-black">⚙️ تنظیمات</h2><div><label class="text-sm text-slate-400">سرمایه اولیه ($)</label><input id="sCapital" type="number" value="${state.settings.initialCapital}" class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><div><label class="text-sm text-slate-400">هدف هفتگی ($)</label><input id="sWeekly" type="number" value="${state.settings.weeklyTarget}" class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><div><label class="text-sm text-slate-400">هدف ماهانه ($)</label><input id="sMonthly" type="number" value="${state.settings.monthlyTarget}" class="w-full bg-slate-700/70 border border-slate-600 rounded-xl p-2.5 text-white"></div><button onclick="saveSettings()" class="w-full py-3 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-600 font-bold text-lg">💾 ذخیره</button></div>`;
+}
+function saveSettings(){state.settings.initialCapital=parseFloat(document.getElementById('sCapital').value)||0;state.settings.weeklyTarget=parseFloat(document.getElementById('sWeekly').value)||0;state.settings.monthlyTarget=parseFloat(document.getElementById('sMonthly').value)||0;localStorage.setItem('fx_settings',JSON.stringify(state.settings));alert('✅ ذخیره شد');navigateTo('dashboard');}
+
+function importMT5(){
+  let input=document.createElement('input');input.type='file';input.accept='.json';
+  input.onchange=async e=>{
+    try{
+      let text=await e.target.files[0].text();
+      let data=JSON.parse(text);
+      let count=0;
+      (data.trades||data).forEach(mt=>{
+        let trade={id:String(Date.now()+Math.random()),pair:mt.pair||mt.symbol||'EUR/USD',type:mt.type||'buy',lotSize:mt.volume||1,pipValuePerLot:10,entryPrice:mt.price_open||0,exitPrice:mt.price||0,commission:mt.commission||0,swap:mt.swap||0,openDate:(mt.time||'').slice(0,10),closeDate:(mt.close_time||mt.time||'').slice(0,10),strategy:'',emotion:'',note:mt.comment||'',pips:0,profit:mt.profit||0};
+        let pipSize=(trade.pair.toUpperCase().includes('JPY')||trade.pair.toUpperCase().includes('XAU'))?0.01:0.0001;
+        trade.pips=Math.round(((trade.type==='buy'?trade.exitPrice-trade.entryPrice:trade.entryPrice-trade.exitPrice)/pipSize)*10)/10;
+        state.trades.unshift(trade);saveTradeToCloud(trade);count++;
+      });
+      alert(count>0?`✅ ${count} معامله وارد شد`:'هیچ معامله جدیدی یافت نشد');
+      navigateTo('dashboard');
+    }catch(err){alert('خطا: '+err.message)}
+  };
+  input.click();
+}
+
+function exportAll(){
+  let blob=new Blob([JSON.stringify({trades:state.trades},null,2)],{type:'application/json'});
+  let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='fx_backup.json';a.click();
+}
+
+window.onload=async()=>{
+  let now=new Date();
+  let p=g2j(now.getFullYear(),now.getMonth()+1,now.getDate());
+  state.calYear=p.jy;state.calMonth=p.jm;
+  await startSync();
+  navigateTo('dashboard');
+};
+</script>
+</body>
+</html>
